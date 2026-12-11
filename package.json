@@ -1,0 +1,54 @@
+{
+  "name": "session-toc",
+  "version": "0.1.0",
+  "private": false,
+  "type": "module",
+  "description": "OpenCode Desktop 侧边栏会话目录（TOC）插件",
+  "license": "MIT",
+  "author": "Lai Andi <laiandi@mails.gdut.edu.cn>",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/LAIANDI/opencode-session-toc.git"
+  },
+  "homepage": "https://github.com/LAIANDI/opencode-session-toc#readme",
+  "bugs": {
+    "url": "https://github.com/LAIANDI/opencode-session-toc/issues"
+  },
+  "keywords": [
+    "opencode",
+    "opencode-plugin",
+    "opencode-desktop",
+    "gui",
+    "toc",
+    "outline",
+    "session",
+    "solid-js"
+  ],
+  "exports": {
+    ".": "./src/index.ts",
+    "./gui-experimental": "./dist/gui-experimental.cjs"
+  },
+  "files": [
+    "dist",
+    "src",
+    "README.md",
+    "DEVELOPMENT.md",
+    "LICENSE"
+  ],
+  "scripts": {
+    "build": "vite build",
+    "typecheck": "tsc --noEmit"
+  },
+  "dependencies": {
+    "@opencode/plugin": "^2.5.1",
+    "solid-js": "^1.9.20"
+  },
+  "devDependencies": {
+    "typescript": "^5.9.3",
+    "vite": "^8.4.2",
+    "vite-plugin-solid": "^2.11.17"
+  },
+  "engines": {
+    "opencode": ">=2.5.0"
+  }
+}

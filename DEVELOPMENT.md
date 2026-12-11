@@ -1,0 +1,67 @@
+# 开发笔记
+
+## 为什么有两半
+
+OpenCode 的插件是一个包，可以同时有 server、TUI、GUI 三部分。这个插件真正干活的是 GUI 部分，但 `src/index.ts` 里还是留了一个空的 server half：
+
+```ts
+export default Plugin.define({
+  id: "session-toc",
+  setup() {},
+})
+```
+
+原因很实际。本地目录如果只有 `./gui-experimental`，服务器列插件时看不到它，桌面端也就拿不到 GUI bundle。留一个空的 server 入口之后，服务端会把它列出来，`package.json` 里的 `./gui-experimental` 再被解析成 `dist/gui-experimental.cjs`。另外，GUI 入口必须是 `.cjs` 或 `.js`，Vite 构建出来的正好是前者。
+
+所以 `package.json` 的 `exports` 要同时有 `.` 和 `./gui-experimental`：
+
+```json
+"exports": {
+  ".": "./src/index.ts",
+  "./gui-experimental": "./dist/gui-experimental.cjs"
+}
+```
+
+## 数据和跳转
+
+面板里的数据其实混了两份。一份是 `data.session.message.list(session.id)`，也就是已经加载到前端的消息；新提问、当前正在看的回答都从这里来。另一份是打开面板时通过 `server.client.message.list({ sessionID, type: "user", limit: 200, cursor })` 分页拉下来的完整提问列表。两份按 id 合并，去掉 pending 和已经 revert 的消息，再按时间排序。编号永远按时间正序给，所以不管显示顺序怎么切，`#1` 都是最早那条。
+
+这里有一个很容易踩的坑：桌面端的 `OpenCodeClient` 是顶层方法，`client.message.list`，不是 `client.api.message.list`。后者是别的地方的 SDK 包装，写成 `.api` 运行时会抛 `Cannot read properties of undefined (reading 'message')`。
+
+回答预览只从已加载消息里找：对每条 user 消息，往后扫到下一个 user 之前的第一条 assistant，取前 90 个字。这样不用为了目录把所有历史都拉下来。
+
+跳转靠 OpenCode 自己的路由约定。会话时间线在 hash 变成 `#message-<id>` 时会把对应消息滚进视野；消息还没加载的话，它会去拉历史。所以点击条目时先找 `document.getElementById("message-" + id)`，找到就直接 `scrollIntoView`，找不到就 `replaceState` 一个带 hash 的 URL，再手动 `dispatchEvent(new PopStateEvent("popstate"))`。只改 `location.hash` 不够，因为 Solid Router 的 location 不会跟着更新，补一个 popstate 它才会重新读。
+
+这个办法依赖 OpenCode 内部的 hash 命名，不是公开 API。2.5.x 上工作正常，以后如果官方改了就跟着改。好处是不用碰虚拟列表的内部结构，也不依赖消息当前有没有渲染。
+
+## 界面怎么挂上去
+
+`setup` 里注册了五样东西：一段 `Style`、一个 side region 的 `Panel`、一个 `session.panel` 菜单项、一个命令、一个 `session.header` 图标。`Panel` 的 `list` 只在 `input.open` 包含 `"outline"` 时返回 tab，所以命令和图标都用 `ctx.layout.open("session-toc:outline", session)` 打开。命令同时挂了 `/toc` 和 `Ctrl+Alt+I`，菜单项把快捷键展示出来。
+
+面板宽度写死 340px，列表用 flex 加 `overflow-y: auto`。颜色全部走 OpenCode 的 CSS 变量（`--text-base`、`--text-strong`、`--border-*` 这些），明暗主题都能跟着变。序号最早用 `--text-weaker`，在浅色主题下几乎看不清，现在改成 `--text-base` 并加了一点字重。
+
+## 本地开发
+
+```powershell
+npm install
+npm run typecheck
+npm run build
+```
+
+插件目录要在 `opencode.json` 里注册，或者放在 `plugins/` 下自动发现，但别两边都做。服务器会 watch `dist/gui-experimental.cjs`，构建完桌面端会自动重载 GUI；如果面板没变，`Ctrl+R` 重载窗口，或者关掉目录标签重新打开。
+
+调试可以用这几条：
+
+```powershell
+opencode plugin list
+opencode api get /api/plugin
+opencode api get "/api/plugin/gui?id=session-toc"
+```
+
+服务端日志在数据目录的 `log/opencode.log`，桌面端日志在 `%APPDATA%\ai.opencode.desktop\logs`。
+
+## 发布和兼容性
+
+`dist` 是提交进仓库的，别人 clone 下来不用构建就能用。改完源码记得 `npm run build` 再提交。`package.json` 的 `files` 带上 `dist`、`src`、`README.md`、`DEVELOPMENT.md` 和 `LICENSE`。以后如果要发 npm，注意 GUI bundle 必须是单个 CJS；Vite preset 已经帮我们内联了动态 import，并把宿主提供的模块留成 external。
+
+主要针对 OpenCode Desktop 2.5.1 和 `@opencode/plugin` 2.5.1 开发。GUI 插件 API 还在 experimental，升级时优先看 `@opencode/plugin/gui` 的类型有没有变。TUI 没有 GUI 这层，内置 `/timeline` 已经做了类似的事，所以这个插件只面向桌面端。
