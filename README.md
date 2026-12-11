@@ -15,17 +15,19 @@
 
 ## 装法
 
-推荐把仓库克隆到 `D:\opencode\config\opencode\extensions\session-toc`（其他路径也行），然后在全局 `opencode.json` 的 `plugins` 里加上这个目录的绝对路径：
+推荐把仓库克隆到 OpenCode 配置目录下的 `extensions/session-toc`。Windows 默认的配置目录是 `%USERPROFILE%\.config\opencode`：
 
 ```powershell
 git clone https://github.com/LAIANDI/opencode-session-toc.git `
-  D:\opencode\config\opencode\extensions\session-toc
+  "$HOME\.config\opencode\extensions\session-toc"
 ```
+
+如果你的 OpenCode 配置目录在别处（比如 `D:\opencode\config\opencode`），把路径换成那里就行。然后在全局 `opencode.json` 的 `plugins` 里加上这个目录的绝对路径：
 
 ```json
 {
   "plugins": [
-    "D:/opencode/config/opencode/extensions/session-toc"
+    "C:/Users/you/.config/opencode/extensions/session-toc"
   ]
 }
 ```
@@ -33,7 +35,7 @@ git clone https://github.com/LAIANDI/opencode-session-toc.git `
 仓库里已经带了构建好的 `dist/gui-experimental.cjs`，克隆完就能用。改源码才需要重新构建：
 
 ```powershell
-cd D:\opencode\config\opencode\extensions\session-toc
+cd <你克隆到的目录>
 npm install
 npm run build
 ```
