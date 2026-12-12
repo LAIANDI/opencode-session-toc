@@ -30,7 +30,7 @@ export default Plugin.define({
 
 回答预览只从已加载消息里找：对每条 user 消息，往后扫到下一个 user 之前的第一条 assistant，取前 90 个字。这样不用为了目录把所有历史都拉下来。
 
-跳转这块踩了一个大坑。一开始想用 `#message-<id>` 加 `popstate`，网页版能工作，但桌面版用的是 MemoryRouter，`history.replaceState` 不会更新 `useLocation`，所以点了没反应。现在的做法是调用内置命令 `session.jumpToMessage` 打开官方跳转框，把这一行的完整提问文本写进搜索框，等过滤出结果后点第一行。官方对话框会用 timeline cursor 自己完成滚动、历史加载和虚拟列表处理，比直接碰 DOM 稳。代价是依赖内置对话框的 DOM（`.fork-dialog`、`input[type="search"]`、`.search-list-row`）和命令 ID，这些不是公开 API；2.5.x 上没问题，升级后要跟着检查。对话框不可用时退回已经渲染消息的 `scrollIntoView`，再不行就提示用 `Ctrl+Alt+G`。
+跳转这块踩了一个大坑。一开始想用 `#message-<id>` 加 `popstate`，网页版能工作，但桌面版用的是 MemoryRouter，`history.replaceState` 不会更新 `useLocation`，所以点了没反应。现在的做法是调用内置命令 `session.jumpToMessage` 打开官方跳转框，把这一行的完整提问文本写进搜索框，等过滤出结果后点第一行。官方对话框会用 timeline cursor 自己完成滚动、历史加载和虚拟列表处理，比直接碰 DOM 稳。打开前会给 `<html>` 加一个 `session-toc-jumping` 类，用 CSS 把 `[data-dialog-layer] > [data-component="dialog-v2"]` 临时设成透明，选完再移除，所以用户不会看到搜索框闪一下。代价是依赖内置对话框的 DOM（`.fork-dialog`、`input[type="search"]`、`.search-list-row`）和命令 ID，这些不是公开 API；2.5.x 上没问题，升级后要跟着检查。对话框不可用时退回已经渲染消息的 `scrollIntoView`，再不行就提示用 `Ctrl+Alt+G`。
 
 ## 界面怎么挂上去
 

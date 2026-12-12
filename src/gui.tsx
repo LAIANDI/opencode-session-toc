@@ -144,6 +144,10 @@ const css = `
   0% { box-shadow: 0 0 0 2px var(--border-selected), 0 0 0 8px var(--border-weak-selected); }
   100% { box-shadow: 0 0 0 0 transparent, 0 0 0 0 transparent; }
 }
+html.session-toc-jumping [data-dialog-layer] > [data-component="dialog-v2"] {
+  opacity: 0 !important;
+  pointer-events: none !important;
+}
 `
 
 function plain(value: unknown) {
@@ -316,13 +320,27 @@ function Outline(props: PanelProps & { ctx: any }) {
   function jumpViaDialog(id: string): Promise<boolean> {
     const row = all().find((item) => item.id === id)
     if (!row || row.text === "(无文字内容)") return Promise.resolve(false)
-    if (!ctx.commands.run("session.jumpToMessage")) return Promise.resolve(false)
+
+    // The built-in dialog is the only reliable way to reach an arbitrary old
+    // message on the desktop's MemoryRouter. Hide its frame while we drive
+    // the search so the jump does not flash a search box over the panel.
+    document.documentElement.classList.add("session-toc-jumping")
+    if (!ctx.commands.run("session.jumpToMessage")) {
+      document.documentElement.classList.remove("session-toc-jumping")
+      return Promise.resolve(false)
+    }
 
     return new Promise((resolve) => {
       let attempts = 0
       let typed = false
+      let settled = false
+      let watchdog: number | undefined
 
       const finish = (value: boolean, dialog?: HTMLElement, input?: HTMLInputElement | null) => {
+        if (settled) return
+        settled = true
+        if (watchdog !== undefined) window.clearTimeout(watchdog)
+        document.documentElement.classList.remove("session-toc-jumping")
         if (!value) {
           input?.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", code: "Escape", bubbles: true }))
           dialog?.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", code: "Escape", bubbles: true }))
@@ -355,6 +373,7 @@ function Outline(props: PanelProps & { ctx: any }) {
         finish(false, dialog, input)
       }
 
+      watchdog = window.setTimeout(() => finish(false), 10_000)
       tick()
     })
   }
