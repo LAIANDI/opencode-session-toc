@@ -307,28 +307,71 @@ function Outline(props: PanelProps & { ctx: any }) {
     setTimeout(() => element.classList.remove("session-toc-flash"), 1200)
   }
 
-  function jump(id: string) {
-    const existing = document.getElementById(`message-${id}`)
-    if (existing) {
-      existing.scrollIntoView({ block: "center", behavior: "smooth" })
-      flash(existing)
+  function setInputValue(input: HTMLInputElement, value: string) {
+    const setter = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value")?.set
+    setter?.call(input, value)
+    input.dispatchEvent(new InputEvent("input", { bubbles: true, inputType: "insertText", data: value }))
+  }
+
+  function jumpViaDialog(id: string): Promise<boolean> {
+    const row = all().find((item) => item.id === id)
+    if (!row || row.text === "(无文字内容)") return Promise.resolve(false)
+    if (!ctx.commands.run("session.jumpToMessage")) return Promise.resolve(false)
+
+    return new Promise((resolve) => {
+      let attempts = 0
+      let typed = false
+
+      const finish = (value: boolean, dialog?: HTMLElement, input?: HTMLInputElement | null) => {
+        if (!value) {
+          input?.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", code: "Escape", bubbles: true }))
+          dialog?.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", code: "Escape", bubbles: true }))
+        }
+        resolve(value)
+      }
+
+      const tick = () => {
+        const dialog = document.querySelector<HTMLElement>(".fork-dialog")
+        if (!dialog) {
+          if (attempts++ < 20) return window.setTimeout(tick, 60)
+          return finish(false)
+        }
+
+        const input = dialog.querySelector<HTMLInputElement>('input[type="search"]')
+        if (input && !typed) {
+          typed = true
+          input.focus()
+          setInputValue(input, row.text)
+        }
+
+        const first = dialog.querySelector<HTMLElement>(".search-list-row")
+        if (first) {
+          first.dispatchEvent(new MouseEvent("mousedown", { bubbles: true }))
+          first.click()
+          return finish(true)
+        }
+
+        if (attempts++ < 70) return window.setTimeout(tick, 100)
+        finish(false, dialog, input)
+      }
+
+      tick()
+    })
+  }
+
+  async function jump(id: string) {
+    if (await jumpViaDialog(id)) return
+
+    // Fallback for a message that is already mounted, or for a host where
+    // the built-in jump dialog is unavailable.
+    const element = document.getElementById(`message-${id}`)
+    if (element) {
+      element.scrollIntoView({ block: "center", behavior: "smooth" })
+      flash(element)
       return
     }
 
-    // The timeline cursor follows the route's #message-<id> target and pages
-    // older history in as needed. A plain hash change does not update the
-    // router's location, so announce it with a popstate after replacing.
-    const url = new URL(window.location.href)
-    url.hash = `message-${id}`
-    window.history.replaceState(window.history.state, "", url)
-    window.dispatchEvent(new PopStateEvent("popstate", { state: window.history.state }))
-
-    setTimeout(() => {
-      const element = document.getElementById(`message-${id}`)
-      if (!element) return
-      element.scrollIntoView({ block: "center", behavior: "smooth" })
-      flash(element)
-    }, 350)
+    ctx.toast.show({ title: "目录", description: "没有定位到这条消息，可以试试 Ctrl+Alt+G" })
   }
 
   return (
@@ -376,7 +419,7 @@ function Outline(props: PanelProps & { ctx: any }) {
                 <button
                   type="button"
                   class="session-toc-row"
-                  onClick={() => jump(row.id)}
+                  onClick={() => void jump(row.id)}
                   title={row.text}
                 >
                   <span class="session-toc-num">#{row.number}</span>
@@ -476,6 +519,7 @@ export default Plugin.define({
     })
   },
 })
+
 
 
 

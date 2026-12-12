@@ -30,9 +30,7 @@ export default Plugin.define({
 
 回答预览只从已加载消息里找：对每条 user 消息，往后扫到下一个 user 之前的第一条 assistant，取前 90 个字。这样不用为了目录把所有历史都拉下来。
 
-跳转靠 OpenCode 自己的路由约定。会话时间线在 hash 变成 `#message-<id>` 时会把对应消息滚进视野；消息还没加载的话，它会去拉历史。所以点击条目时先找 `document.getElementById("message-" + id)`，找到就直接 `scrollIntoView`，找不到就 `replaceState` 一个带 hash 的 URL，再手动 `dispatchEvent(new PopStateEvent("popstate"))`。只改 `location.hash` 不够，因为 Solid Router 的 location 不会跟着更新，补一个 popstate 它才会重新读。
-
-这个办法依赖 OpenCode 内部的 hash 命名，不是公开 API。2.5.x 上工作正常，以后如果官方改了就跟着改。好处是不用碰虚拟列表的内部结构，也不依赖消息当前有没有渲染。
+跳转这块踩了一个大坑。一开始想用 `#message-<id>` 加 `popstate`，网页版能工作，但桌面版用的是 MemoryRouter，`history.replaceState` 不会更新 `useLocation`，所以点了没反应。现在的做法是调用内置命令 `session.jumpToMessage` 打开官方跳转框，把这一行的完整提问文本写进搜索框，等过滤出结果后点第一行。官方对话框会用 timeline cursor 自己完成滚动、历史加载和虚拟列表处理，比直接碰 DOM 稳。代价是依赖内置对话框的 DOM（`.fork-dialog`、`input[type="search"]`、`.search-list-row`）和命令 ID，这些不是公开 API；2.5.x 上没问题，升级后要跟着检查。对话框不可用时退回已经渲染消息的 `scrollIntoView`，再不行就提示用 `Ctrl+Alt+G`。
 
 ## 界面怎么挂上去
 
