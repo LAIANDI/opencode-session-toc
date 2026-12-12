@@ -193,6 +193,7 @@ function Outline(props: PanelProps & { ctx: any }) {
   const [error, setError] = createSignal<string | undefined>()
   const [query, setQuery] = createSignal("")
   const [descending, setDescending] = createSignal(false)
+  const [revertID, setRevertID] = createSignal<string | undefined>()
 
   let controller: AbortController | undefined
   let generation = 0
@@ -238,6 +239,7 @@ function Outline(props: PanelProps & { ctx: any }) {
 
       if (token !== generation || current.signal.aborted) return
       setHistory(rows)
+      setRevertID((data()?.session.get(sessionID) as any)?.revert?.messageID)
     } catch (cause) {
       if (token !== generation || current.signal.aborted) return
       setError(cause instanceof Error ? cause.message : String(cause))
@@ -257,9 +259,34 @@ function Outline(props: PanelProps & { ctx: any }) {
       lastSession = sessionID
       setHistory([])
       setQuery("")
+      setRevertID(undefined)
     }
 
     void load(sessionID)
+  })
+
+  // Undo/redo can remove prompts from the server transcript without adding a
+  // new message, so the full history fetched above goes stale. Refresh it when
+  // the session's revert marker changes, and track the marker locally so the
+  // list reacts even if the data store's session object is not proxied.
+  createEffect(() => {
+    const store = data()
+    if (!store) return
+    const sessionID = props.session.id
+
+    const refresh = (eventSessionID: string, next: string | undefined) => {
+      if (eventSessionID !== sessionID) return
+      setRevertID(next)
+      void load(sessionID)
+    }
+
+    const stops = [
+      store.on("session.revert.staged", (event: any) => refresh(event.data.sessionID, event.data.revert?.messageID)),
+      store.on("session.revert.cleared", (event: any) => refresh(event.data.sessionID, undefined)),
+      store.on("session.revert.committed", (event: any) => refresh(event.data.sessionID, undefined)),
+    ]
+
+    onCleanup(() => stops.forEach((stop) => stop()))
   })
 
   onCleanup(() => controller?.abort())
@@ -269,7 +296,8 @@ function Outline(props: PanelProps & { ctx: any }) {
     for (const row of history()) map.set(row.id, row)
     for (const row of loadedPrompts()) map.set(row.id, row)
 
-    const reverted = (data()?.session.get(props.session.id) as any)?.revert?.messageID as string | undefined
+    const reverted =
+      revertID() ?? ((data()?.session.get(props.session.id) as any)?.revert?.messageID as string | undefined)
     const pending = new Set((data()?.session.input.list(props.session.id) ?? []) as string[])
     const rows = [...map.values()].filter(
       (row) => row.text.trim() && !pending.has(row.id) && (!reverted || row.id < reverted),

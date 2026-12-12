@@ -30,6 +30,8 @@ export default Plugin.define({
 
 回答预览只从已加载消息里找：对每条 user 消息，往后扫到下一个 user 之前的第一条 assistant，取前 90 个字。这样不用为了目录把所有历史都拉下来。
 
+撤回/重做是后来补上的。OpenCode 的 revert 会让服务端删除或隐藏一部分消息，但面板打开时拉下来的完整历史不会自己更新；所以插件订阅了 `session.revert.staged` / `cleared` / `committed`，在这几个事件里重新拉一遍历史，同时用一个本地的 revert 标记把撤回点之后的提问过滤掉。这样目录里不会留下已经撤掉的对话。
+
 跳转这块踩了两个坑。一开始想用 `#message-<id>` 加 `popstate`，网页版能工作，但桌面版用的是 MemoryRouter，`history.replaceState` 不会更新 `useLocation`，所以点了没反应。后来改成借内置的「Jump to message」对话框，能跳，但会闪一下搜索框；把对话框临时隐藏也还是会有焦点和重绘的抖动。
 
 现在走的是纯导航命令：先确认目标消息已经被加载，需要的话调用 `data.session.message.loadMore` 把历史补齐；然后算出目标在当前提问列表里的位置，调用内置命令 `message.previous` / `message.next` 一步一步走过去。`ctx.commands.run` 会直接跑命令，不走键盘事件；能同步走完就同步走完，桌面端如果没跟上，再用每帧一次的循环补几步。这样不打开任何对话框，滚动、虚拟列表和跟随状态都由 timeline cursor 自己处理，界面不会闪。代价是目标离得很远时要多走几步，历史加载期间会有一个「正在加载历史…」的 toast。
