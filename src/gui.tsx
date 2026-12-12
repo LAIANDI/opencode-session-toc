@@ -144,10 +144,6 @@ const css = `
   0% { box-shadow: 0 0 0 2px var(--border-selected), 0 0 0 8px var(--border-weak-selected); }
   100% { box-shadow: 0 0 0 0 transparent, 0 0 0 0 transparent; }
 }
-html.session-toc-jumping [data-dialog-layer] > [data-component="dialog-v2"] {
-  opacity: 0 !important;
-  pointer-events: none !important;
-}
 `
 
 function plain(value: unknown) {
@@ -311,86 +307,150 @@ function Outline(props: PanelProps & { ctx: any }) {
     setTimeout(() => element.classList.remove("session-toc-flash"), 1200)
   }
 
-  function setInputValue(input: HTMLInputElement, value: string) {
-    const setter = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value")?.set
-    setter?.call(input, value)
-    input.dispatchEvent(new InputEvent("input", { bubbles: true, inputType: "insertText", data: value }))
+  const sleep = (ms: number) => new Promise<void>((resolve) => window.setTimeout(resolve, ms))
+
+  function timelineScroller() {
+    const known = document.querySelector<HTMLElement>(".scroll-view__viewport")
+    if (known) return known
+
+    let node = document.querySelector<HTMLElement>("[data-message-id]")?.parentElement ?? null
+    while (node) {
+      const style = getComputedStyle(node)
+      if (/(auto|scroll)/.test(style.overflowY) && node.scrollHeight > node.clientHeight + 4) return node
+      node = node.parentElement
+    }
+    return undefined
   }
 
-  function jumpViaDialog(id: string): Promise<boolean> {
-    const row = all().find((item) => item.id === id)
-    if (!row || row.text === "(无文字内容)") return Promise.resolve(false)
+  function currentPromptIndex() {
+    const scroller = timelineScroller()
+    if (!scroller) return -1
 
-    // The built-in dialog is the only reliable way to reach an arbitrary old
-    // message on the desktop's MemoryRouter. Hide its frame while we drive
-    // the search so the jump does not flash a search box over the panel.
-    document.documentElement.classList.add("session-toc-jumping")
-    if (!ctx.commands.run("session.jumpToMessage")) {
-      document.documentElement.classList.remove("session-toc-jumping")
-      return Promise.resolve(false)
+    const box = scroller.getBoundingClientRect()
+    const line = box.top + Math.min(120, box.height * 0.25)
+    const rows = [...scroller.querySelectorAll<HTMLElement>("[data-message-id]")].map((element) => ({
+      element,
+      rect: element.getBoundingClientRect(),
+    }))
+    const hit =
+      rows.find(({ rect }) => rect.top <= line && rect.bottom >= box.top) ??
+      rows.find(({ rect }) => rect.bottom > box.top && rect.top < box.bottom)
+    const messageID = hit?.element.dataset.messageId
+    if (!messageID) return -1
+
+    const messages = loaded()
+    const index = messages.findIndex((message) => message?.id === messageID)
+    let promptID = messageID
+    if (index >= 0) {
+      for (let cursor = index; cursor >= 0; cursor--) {
+        if (messages[cursor]?.type === "user") {
+          promptID = messages[cursor].id
+          break
+        }
+      }
     }
+    return all().findIndex((row) => row.id === promptID)
+  }
 
-    return new Promise((resolve) => {
-      let attempts = 0
-      let typed = false
-      let settled = false
-      let watchdog: number | undefined
+  function targetVisible(id: string) {
+    const element = document.getElementById(`message-${id}`)
+    if (!element) return false
+    const scroller = timelineScroller()
+    if (!scroller) return true
+    const rect = element.getBoundingClientRect()
+    const box = scroller.getBoundingClientRect()
+    return rect.bottom > box.top + 8 && rect.top < box.bottom - 8
+  }
 
-      const finish = (value: boolean, dialog?: HTMLElement, input?: HTMLInputElement | null) => {
-        if (settled) return
-        settled = true
-        if (watchdog !== undefined) window.clearTimeout(watchdog)
-        document.documentElement.classList.remove("session-toc-jumping")
-        if (!value) {
-          input?.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", code: "Escape", bubbles: true }))
-          dialog?.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", code: "Escape", bubbles: true }))
-        }
-        resolve(value)
-      }
+  async function ensureLoaded(id: string) {
+    const store = data()
+    if (!store) return false
+    const sessionID = props.session.id
+    let pages = 0
+    while (!store.session.message.get(sessionID, id) && store.session.message.more(sessionID) && pages++ < 500) {
+      await store.session.message.loadMore(sessionID)
+    }
+    return !!store.session.message.get(sessionID, id)
+  }
 
-      const tick = () => {
-        const dialog = document.querySelector<HTMLElement>(".fork-dialog")
-        if (!dialog) {
-          if (attempts++ < 20) return window.setTimeout(tick, 60)
-          return finish(false)
-        }
-
-        const input = dialog.querySelector<HTMLInputElement>('input[type="search"]')
-        if (input && !typed) {
-          typed = true
-          input.focus()
-          setInputValue(input, row.text)
-        }
-
-        const first = dialog.querySelector<HTMLElement>(".search-list-row")
-        if (first) {
-          first.dispatchEvent(new MouseEvent("mousedown", { bubbles: true }))
-          first.click()
-          return finish(true)
-        }
-
-        if (attempts++ < 70) return window.setTimeout(tick, 100)
-        finish(false, dialog, input)
-      }
-
-      watchdog = window.setTimeout(() => finish(false), 10_000)
-      tick()
-    })
+  function scrollToTarget(id: string) {
+    const element = document.getElementById(`message-${id}`)
+    if (!element) return false
+    element.scrollIntoView({ block: "center", behavior: "smooth" })
+    flash(element)
+    return true
   }
 
   async function jump(id: string) {
-    if (await jumpViaDialog(id)) return
-
-    // Fallback for a message that is already mounted, or for a host where
-    // the built-in jump dialog is unavailable.
-    const element = document.getElementById(`message-${id}`)
-    if (element) {
-      element.scrollIntoView({ block: "center", behavior: "smooth" })
-      flash(element)
+    const rows = all()
+    const target = rows.findIndex((row) => row.id === id)
+    if (target < 0) {
+      if (!scrollToTarget(id)) ctx.toast.show({ title: "目录", description: "没有定位到这条消息，可以试试 Ctrl+Alt+G" })
       return
     }
 
-    ctx.toast.show({ title: "目录", description: "没有定位到这条消息，可以试试 Ctrl+Alt+G" })
+    let toast: { dismiss(): void } | undefined
+    const timer = window.setTimeout(() => {
+      toast = ctx.toast.show({
+        title: "目录",
+        description: "正在加载历史…",
+        variant: "loading",
+        persistent: true,
+      })
+    }, 300)
+
+    const loadedTarget = await ensureLoaded(id)
+    window.clearTimeout(timer)
+    toast?.dismiss()
+
+    if (!loadedTarget) {
+      if (!scrollToTarget(id)) ctx.toast.show({ title: "目录", description: "没有定位到这条消息，可以试试 Ctrl+Alt+G" })
+      return
+    }
+
+    await sleep(0)
+
+    let current = currentPromptIndex()
+    if (current < 0) current = rows.length - 1
+    if (current === target) {
+      scrollToTarget(id)
+      return
+    }
+
+    const command = target > current ? "message.next" : "message.previous"
+    const steps = Math.abs(target - current)
+    for (let index = 0; index < steps; index++) {
+      if (!ctx.commands.run(command)) break
+    }
+
+    await sleep(80)
+
+    if (targetVisible(id)) {
+      const element = document.getElementById(`message-${id}`)
+      if (element) flash(element)
+      return
+    }
+
+    // The synchronous run may not move on every host; walk the rest of the
+    // way with one frame between commands.
+    for (let index = 0; index < 300; index++) {
+      if (targetVisible(id)) {
+        const element = document.getElementById(`message-${id}`)
+        if (element) flash(element)
+        return
+      }
+      const now = currentPromptIndex()
+      if (now < 0) break
+      if (now === target) {
+        if (scrollToTarget(id)) return
+        break
+      }
+      const next = target > now ? "message.next" : "message.previous"
+      if (!ctx.commands.run(next)) break
+      await sleep(80)
+    }
+
+    if (!scrollToTarget(id)) ctx.toast.show({ title: "目录", description: "没有定位到这条消息，可以试试 Ctrl+Alt+G" })
   }
 
   return (

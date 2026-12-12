@@ -30,7 +30,9 @@ export default Plugin.define({
 
 回答预览只从已加载消息里找：对每条 user 消息，往后扫到下一个 user 之前的第一条 assistant，取前 90 个字。这样不用为了目录把所有历史都拉下来。
 
-跳转这块踩了一个大坑。一开始想用 `#message-<id>` 加 `popstate`，网页版能工作，但桌面版用的是 MemoryRouter，`history.replaceState` 不会更新 `useLocation`，所以点了没反应。现在的做法是调用内置命令 `session.jumpToMessage` 打开官方跳转框，把这一行的完整提问文本写进搜索框，等过滤出结果后点第一行。官方对话框会用 timeline cursor 自己完成滚动、历史加载和虚拟列表处理，比直接碰 DOM 稳。打开前会给 `<html>` 加一个 `session-toc-jumping` 类，用 CSS 把 `[data-dialog-layer] > [data-component="dialog-v2"]` 临时设成透明，选完再移除，所以用户不会看到搜索框闪一下。代价是依赖内置对话框的 DOM（`.fork-dialog`、`input[type="search"]`、`.search-list-row`）和命令 ID，这些不是公开 API；2.5.x 上没问题，升级后要跟着检查。对话框不可用时退回已经渲染消息的 `scrollIntoView`，再不行就提示用 `Ctrl+Alt+G`。
+跳转这块踩了两个坑。一开始想用 `#message-<id>` 加 `popstate`，网页版能工作，但桌面版用的是 MemoryRouter，`history.replaceState` 不会更新 `useLocation`，所以点了没反应。后来改成借内置的「Jump to message」对话框，能跳，但会闪一下搜索框；把对话框临时隐藏也还是会有焦点和重绘的抖动。
+
+现在走的是纯导航命令：先确认目标消息已经被加载，需要的话调用 `data.session.message.loadMore` 把历史补齐；然后算出目标在当前提问列表里的位置，调用内置命令 `message.previous` / `message.next` 一步一步走过去。`ctx.commands.run` 会直接跑命令，不走键盘事件；能同步走完就同步走完，桌面端如果没跟上，再用每帧一次的循环补几步。这样不打开任何对话框，滚动、虚拟列表和跟随状态都由 timeline cursor 自己处理，界面不会闪。代价是目标离得很远时要多走几步，历史加载期间会有一个「正在加载历史…」的 toast。
 
 ## 界面怎么挂上去
 
