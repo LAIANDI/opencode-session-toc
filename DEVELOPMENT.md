@@ -54,7 +54,9 @@ module.exports = plugin.defineWindow((ctx) => {
 - `ctx.AddTitlebarItem({ id: "toggle", show: () => ({ label: "目录", title: "打开目录", icon: "bullet-list" }), run: () => Layout.OpenPanel("outline") })`，标题栏上的目录按钮。
 - `ctx.AddPanel({ id: "outline", title: "目录", width: 340, mobile: {...}, render(view, props) {...} })`，侧边栏标签。`AddPanel` 默认是 launcher，会自己出现在侧边栏加号和 New tab 列表里，不需要再手写菜单项。
 
-面板数据不再自己调 API 拉。`Timeline.Turns(sessionId)` 直接返回宿主整理好的 `TurnSummary[]`，每项有 `id`、`messageId`、`role`（`user` / `assistant`）、`text`、`timestamp`、`steps`、`completed`。这些数据来自桌面端的 transcript，已经按 revert 截断过，所以撤销/重做之后列表自动正确，不需要像旧实现那样额外监听 `session.revert.*` 再重拉一遍。插件只是过滤出 `role === "user"`，对每条往后找下一个 user 之前的第一条 assistant 文本当回答预览，然后按时间顺序编号。
+面板数据分两路。`Timeline.Turns(sessionId)` 返回宿主 `TurnSummary[]`，每项有 `id`、`messageId`、`role`（`user` / `assistant`）、`text`、`timestamp`、`steps`、`completed`；但它是桌面端当前已加载 transcript 的摘要，实测在 2.6.0 里只带当前加载的一小段——这个会话服务端实际有 27 条用户提问，`Turns` 只返回 1 条。所以完整提问目录还是走 server API：`Server.RequestAsync("GET", "/api/session/<id>/message?type=user&limit=200&cursor=...")` 按 `cursor.next` 翻页，同时读一次 `/api/session/<id>` 拿 `revert.messageID`，把已经撤销的提问过滤掉。`Server.EncodeUri` 用来编码 session id 和 cursor；`RequestAsync` 的 GET 不需要声明 capability，`capabilities` 为空也能拉。拉回来的列表按 `time.created` 升序编号，`Timeline.Turns` 只负责给已加载的提问补回答预览（往后找下一条 assistant 文本）和最新文本。`Timeline.Changed` 里比较最新一条用户 turn 的 id，变了就重新拉 API；`Server.OnEvent("session.revert.")` 也会触发重拉。这样新提问、撤销/重做都能反映到列表里。
+
+另一个小坑：Psychoscript 的 VM 里没有 `Intl`。最早用 `new Intl.DateTimeFormat(...).format(...)` 格式化时间，面板里每行都变成红色 `ReferenceError: Unknown ...`，但头部计数正常；换成 `ctx.GetService("I18n").Date(ms, "monthDayTime")` 就正常了。新格式下尽量用宿主给的 `I18n`、`Server`、`Timeline`，少依赖浏览器全局。
 
 UI 全部是 `ui.*` 节点：`ui.col`、`ui.row`、`ui.text`、`ui.field`、`ui.iconButton`、`ui.virtualList`、`ui.divider`。颜色用语义 token（`bg-base`、`text-strong`、`text-weak`、`surface-hover`、`surface-press` 等），明暗主题自己跟着变。提问文本 `maxLines: 2` 截两行，时间/回答预览 `noWrap + truncate`；长列表用 `ui.virtualList`，只构建可见行，`estimatedRowHeight: 62`，`version` 里带行数、首行 id 和信号版本，`rowKey` 用 `messageId`。空列表显示「还没有提问」/「没有匹配的提问」。
 
