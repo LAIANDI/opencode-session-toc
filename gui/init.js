@@ -178,8 +178,8 @@ module.exports = plugin.defineWindow((ctx) => {
 
   ctx.AddTitlebarItem({
     id: "toggle",
-    show: () => ({ label: "目录", title: "打开目录", icon: "bullet-list" }),
-    run: () => Layout.OpenPanel(PANEL_ID),
+    show: () => ({ label: "目录", title: "打开 / 关闭目录", icon: "bullet-list" }),
+    run: () => Layout.TogglePanel(PANEL_ID),
   })
 
   ctx.AddPanel({
