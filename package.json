@@ -1,6 +1,6 @@
 {
   "name": "session-toc",
-  "version": "0.1.0",
+  "version": "0.2.0",
   "private": false,
   "type": "module",
   "description": "OpenCode Desktop 侧边栏会话目录（TOC）插件",
@@ -21,34 +21,29 @@
     "gui",
     "toc",
     "outline",
-    "session",
-    "solid-js"
+    "session"
   ],
   "exports": {
     ".": "./src/index.ts",
-    "./gui-experimental": "./dist/gui-experimental.cjs"
+    "./gui-experimental": "./gui/plugin.toml"
   },
   "files": [
-    "dist",
+    "gui",
     "src",
     "README.md",
     "DEVELOPMENT.md",
     "LICENSE"
   ],
   "scripts": {
-    "build": "vite build",
-    "typecheck": "tsc --noEmit"
+    "typecheck": "tsc --noEmit -p gui/tsconfig.json"
   },
   "dependencies": {
-    "@opencode/plugin": "^2.5.1",
-    "solid-js": "^1.9.20"
+    "@opencode/plugin": "^2.6.0"
   },
   "devDependencies": {
-    "typescript": "^5.9.3",
-    "vite": "^8.4.2",
-    "vite-plugin-solid": "^2.11.17"
+    "typescript": "^5.9.3"
   },
   "engines": {
-    "opencode": ">=2.5.0"
+    "opencode": ">=2.6.0"
   }
 }

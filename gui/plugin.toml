@@ -1,0 +1,9 @@
+#:schema ../node_modules/@opencode/plugin/gui-experimental/plugin.schema.json
+id = "session-toc"
+name = "Session TOC"
+version = "0.2.0"
+contract = "1.20"
+description = "在会话侧边栏列出提问目录，搜索并点击跳转。"
+authors = ["Lai Andi"]
+homepage = "https://github.com/LAIANDI/opencode-session-toc"
+license = "MIT"

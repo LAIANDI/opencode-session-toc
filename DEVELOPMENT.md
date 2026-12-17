@@ -1,69 +1,101 @@
 # 开发笔记
 
-## 为什么有两半
+## 2.6.0 这次断代
 
-OpenCode 的插件是一个包，可以同时有 server、TUI、GUI 三部分。这个插件真正干活的是 GUI 部分，但 `src/index.ts` 里还是留了一个空的 server half：
+OpenCode Desktop 升到 2.6.0 之后，桌面端换成了新的插件格式：一个 GUI 插件是一个带 `plugin.toml` 清单的文件夹，里面直接放 CommonJS 的 `.js`。之前用 `@opencode/plugin/gui` 写 Solid 组件、再用 Vite 打成 `gui-experimental.cjs` 的那套 SDK 不再加载。服务端日志里会看到两句很直白的话：
 
-```ts
-export default Plugin.define({
-  id: "session-toc",
-  setup() {},
+```text
+ignoring invalid ./gui-experimental export ... Unsupported ./gui-experimental target: .../dist/gui-experimental.cjs
+legacy Electron .cjs GUI bundle is no longer supported; migrate to Psychoscript plugin.toml
+```
+
+表现就是插件列表里 `session-toc` 只剩 `features: { server: true }`，`/api/plugin/gui?id=session-toc` 返回 `No active plugin with a ./gui-experimental manifest`，桌面端里窗口、面板、命令全都不见了，但 server half 还活着。
+
+迁移后项目长这样：
+
+```text
+session-toc/
+├── package.json          exports."." -> src/index.ts，exports."./gui-experimental" -> gui/plugin.toml
+├── src/index.ts          空的 server half，保留插件在服务端的 id 和清单
+└── gui/
+    ├── plugin.toml       清单：id、version、contract、描述
+    ├── init.js           window half：defineWindow(setup)
+    ├── globals.d.ts      给 // @ts-check 用的 require/module 声明
+    └── tsconfig.json     继承 @opencode/plugin/gui-experimental/tsconfig.json
+```
+
+`plugin.toml` 里的 `id` 仍然叫 `session-toc`，和 server half 的 `Plugin.define` 对齐；`contract = "1.20"`，因为用到的 `Timeline.Turns` / `ScrollToMessage` 都是 1.15 之后就有的接口，宿主 2.6.0 实现的是 1.21，同主版本向下兼容。插件没有申请任何 `capabilities`：它只用宿主已经给的窗口服务，不联网、不起进程、不写工作区。
+
+`package.json` 的 `exports["./gui-experimental"]` 必须指向 `plugin.toml` 本身；指到 `.js` 或 `.cjs` 都会被服务端判成无效目标。`files` 现在带 `gui` 和 `src`，不再有 `dist`。`npm install` 只为了编辑器里的类型和 `npm run typecheck`，运行时桌面端直接读 `gui/init.js`，没有构建步骤。
+
+## 现在的实现
+
+`gui/init.js` 的入口是：
+
+```js
+const plugin = require("@opencode/plugin")
+const ui = require("@opencode/ui")
+
+module.exports = plugin.defineWindow((ctx) => {
+  const Layout = ctx.GetService("Layout")
+  const Timeline = ctx.GetService("Timeline")
+  const Toast = ctx.GetService("Toast")
+  // ...
 })
 ```
 
-原因很实际。本地目录如果只有 `./gui-experimental`，服务器列插件时看不到它，桌面端也就拿不到 GUI bundle。留一个空的 server 入口之后，服务端会把它列出来，`package.json` 里的 `./gui-experimental` 再被解析成 `dist/gui-experimental.cjs`。另外，GUI 入口必须是 `.cjs` 或 `.js`，Vite 构建出来的正好是前者。
+`ctx.CreateSignal()` 建了一个 `changed` 信号，`Timeline.Changed` 和搜索框 `editor.Changed` 都连到它上面。宿主看不到普通局部变量的修改，所以切换排序、刷新、外部时间线变化都会 `changed.Fire()`；`render` 返回的树用 `view.Memo("session-toc", version, () => ...)` 包着，version 里带上 `props.sessionId`、`props.width`、`props.placement`、`changed.Version()`、`editor.Version()` 和排序状态。新消息流式进来时 `Timeline.Changed` 会响，面板跟着更新。
 
-所以 `package.json` 的 `exports` 要同时有 `.` 和 `./gui-experimental`：
+搜索框用 `ctx.CreateEditor()` 建，交给 `ui.field({ editor, placeholder: "搜索目录…", icon: "magnifying-glass", clearable: true })`。文本、光标、撤销栈都在宿主手里，热重载不会丢；读内容就 `editor.Text()`。排序状态 `descending` 是 setup 里的普通变量，初始 `false`（正序，`#1` 在最上面），右上角箭头切倒序。
 
-```json
-"exports": {
-  ".": "./src/index.ts",
-  "./gui-experimental": "./dist/gui-experimental.cjs"
-}
+注册的东西有三类：
+
+- `ctx.AddCommand({ id: "toggle", bind: "mod+alt+i", slash: { name: "toc" }, requiresSession: true, ... })`，发布成 `session-toc.toggle`，`run` 调 `Layout.TogglePanel("outline")`。
+- `ctx.AddTitlebarItem({ id: "toggle", show: () => ({ label: "目录", title: "打开目录", icon: "bullet-list" }), run: () => Layout.OpenPanel("outline") })`，标题栏上的目录按钮。
+- `ctx.AddPanel({ id: "outline", title: "目录", width: 340, mobile: {...}, render(view, props) {...} })`，侧边栏标签。`AddPanel` 默认是 launcher，会自己出现在侧边栏加号和 New tab 列表里，不需要再手写菜单项。
+
+面板数据不再自己调 API 拉。`Timeline.Turns(sessionId)` 直接返回宿主整理好的 `TurnSummary[]`，每项有 `id`、`messageId`、`role`（`user` / `assistant`）、`text`、`timestamp`、`steps`、`completed`。这些数据来自桌面端的 transcript，已经按 revert 截断过，所以撤销/重做之后列表自动正确，不需要像旧实现那样额外监听 `session.revert.*` 再重拉一遍。插件只是过滤出 `role === "user"`，对每条往后找下一个 user 之前的第一条 assistant 文本当回答预览，然后按时间顺序编号。
+
+UI 全部是 `ui.*` 节点：`ui.col`、`ui.row`、`ui.text`、`ui.field`、`ui.iconButton`、`ui.virtualList`、`ui.divider`。颜色用语义 token（`bg-base`、`text-strong`、`text-weak`、`surface-hover`、`surface-press` 等），明暗主题自己跟着变。提问文本 `maxLines: 2` 截两行，时间/回答预览 `noWrap + truncate`；长列表用 `ui.virtualList`，只构建可见行，`estimatedRowHeight: 62`，`version` 里带行数、首行 id 和信号版本，`rowKey` 用 `messageId`。空列表显示「还没有提问」/「没有匹配的提问」。
+
+跳转现在只有一行：
+
+```js
+const ok = Timeline.ScrollToMessage(sessionId, messageId, { highlight: true })
+if (!ok) Toast.Error("目录", "没有定位到这条消息")
 ```
 
-## 数据和跳转
+`ScrollToMessage` 在宿主里是一个状态机：目标不在当前已加载行里时按页拉旧历史（有时限、最多 20 页），处理粘性标题让位，滚动到行后再做约 1.5 秒的脉冲高亮。这正是旧实现绕了三圈才勉强做到的事——2.5.x 时桌面端用 MemoryRouter，改 hash 不更新路由；借内置 Jump to message 对话框会闪搜索框；最后用 `message.previous` / `message.next` 一步步走。2.6.0 宿主把 timeline 能力开成了服务，这三套都删掉了。
 
-面板里的数据其实混了两份。一份是 `data.session.message.list(session.id)`，也就是已经加载到前端的消息；新提问、当前正在看的回答都从这里来。另一份是打开面板时通过 `server.client.message.list({ sessionID, type: "user", limit: 200, cursor })` 分页拉下来的完整提问列表。两份按 id 合并，去掉 pending 和已经 revert 的消息，再按时间排序。编号永远按时间正序给，所以不管显示顺序怎么切，`#1` 都是最早那条。
+## 迁移时踩的坑
 
-这里有一个很容易踩的坑：桌面端的 `OpenCodeClient` 是顶层方法，`client.message.list`，不是 `client.api.message.list`。后者是别的地方的 SDK 包装，写成 `.api` 运行时会抛 `Cannot read properties of undefined (reading 'message')`。
+**服务端缓存 `package.json`。** 改完 `exports` 后 `opencode reload`，日志里服务端仍然在解析旧的 `dist/gui-experimental.cjs`。原因是 Node 会缓存读过的 `package.json`，热重载清不掉。为了不重启正在干活的 server，我先把 `package.json`、`src/index.ts`、`gui/` 拷到一个新路径 `extensions/session-toc-v2`，把 `opencode.json` 指过去，服务端立刻报出 `features: {"server": true, "gui": true}`。确认新格式能被解析后，再把配置指回原目录并重启桌面端。你自己改 `exports` 或清单路径后如果服务端还报旧目标，重启一次桌面端最省事。
 
-回答预览只从已加载消息里找：对每条 user 消息，往后扫到下一个 user 之前的第一条 assistant，取前 90 个字。这样不用为了目录把所有历史都拉下来。
+**空 server half 还要留着。** 新的 GUI 插件本身是个带 `plugin.toml` 的包，但本地目录如果只有 GUI 部分，服务端找不到 server entry，插件列表不会出现它。`src/index.ts` 里那句空的 `Plugin.define({ id: "session-toc", setup() {} })` 继续保留，它就是服务端识别插件 id 的地方。
 
-撤回/重做是后来补上的。OpenCode 的 revert 会让服务端删除或隐藏一部分消息，但面板打开时拉下来的完整历史不会自己更新；所以插件订阅了 `session.revert.staged` / `cleared` / `committed`，在这几个事件里重新拉一遍历史，同时用一个本地的 revert 标记把撤回点之后的提问过滤掉。这样目录里不会留下已经撤掉的对话。
+**类型检查。** 新插件是纯 JS，不需要编译，但 `// @ts-check` 能提前抓到 `Timeline.Turns`、`ui.virtualList` 这些调用里的字段错误。`gui/tsconfig.json` 继承 `@opencode/plugin/gui-experimental/tsconfig.json`，里面把 `@opencode/plugin`、`@opencode/ui` 映射到包里的 ambient d.ts；`gui/globals.d.ts` 补了 `require` / `module` 的声明（包的 tsconfig 里 `types: []`，没有 Node 类型）。`ui.*` 的 props 很多，`ui.virtualList` 的 `renderRow` 必须同步返回 `UiNode`，`rowKey` 要稳定，否则滚动时行会重建。
 
-跳转这块踩了两个坑。一开始想用 `#message-<id>` 加 `popstate`，网页版能工作，但桌面版用的是 MemoryRouter，`history.replaceState` 不会更新 `useLocation`，所以点了没反应。后来改成借内置的「Jump to message」对话框，能跳，但会闪一下搜索框；把对话框临时隐藏也还是会有焦点和重绘的抖动。
+**别再 import 旧 SDK。** 旧的 `@opencode/plugin/gui` 类型在 2.6.0 的包里已经不存在了，`src/gui.tsx`、`vite.config.ts`、`dist/gui-experimental.cjs` 都已经从仓库删掉；依赖里只剩 `@opencode/plugin`（类型与 server 运行时）和 devDependency `typescript`。`solid-js`、`vite`、`vite-plugin-solid`、`happy-dom` 都不再需要。
 
-现在走的是纯导航命令：先确认目标消息已经被加载，需要的话调用 `data.session.message.loadMore` 把历史补齐；然后算出目标在当前提问列表里的位置，调用内置命令 `message.previous` / `message.next` 一步一步走过去。`ctx.commands.run` 会直接跑命令，不走键盘事件；能同步走完就同步走完，桌面端如果没跟上，再用每帧一次的循环补几步。这样不打开任何对话框，滚动、虚拟列表和跟随状态都由 timeline cursor 自己处理，界面不会闪。代价是目标离得很远时要多走几步，历史加载期间会有一个「正在加载历史…」的 toast。
-
-## 界面怎么挂上去
-
-`setup` 里注册了五样东西：一段 `Style`、一个 side region 的 `Panel`、一个 `session.panel` 菜单项、一个命令、一个 `session.header` 图标。`Panel` 的 `list` 只在 `input.open` 包含 `"outline"` 时返回 tab，所以命令和图标都用 `ctx.layout.open("session-toc:outline", session)` 打开。命令同时挂了 `/toc` 和 `Ctrl+Alt+I`，菜单项把快捷键展示出来。
-
-面板宽度写死 340px，列表用 flex 加 `overflow-y: auto`。颜色全部走 OpenCode 的 CSS 变量（`--text-base`、`--text-strong`、`--border-*` 这些），明暗主题都能跟着变。序号最早用 `--text-weaker`，在浅色主题下几乎看不清，现在改成 `--text-base` 并加了一点字重。
-
-## 本地开发
+## 本地开发和验证
 
 ```powershell
+cd D:\opencode\config\opencode\extensions\session-toc
 npm install
 npm run typecheck
-npm run build
 ```
 
-插件目录要在 `opencode.json` 里注册，或者放在 `plugins/` 下自动发现，但别两边都做。服务器会 watch `dist/gui-experimental.cjs`，构建完桌面端会自动重载 GUI；如果面板没变，`Ctrl+R` 重载窗口，或者关掉目录标签重新打开。
+改完 `gui/init.js` 后，桌面端如果开着 `--plugin-hot` 会自动重载；普通启动就在「设置 → 扩展 → 插件」里点 Reload，或者重载窗口。新格式第一次加载时应用会询问是否启用本地插件，允许一次即可。
 
-调试可以用这几条：
+服务端侧可以这样确认插件清单被认出来：
 
 ```powershell
-opencode plugin list
 opencode api get /api/plugin
 opencode api get "/api/plugin/gui?id=session-toc"
 ```
 
-服务端日志在数据目录的 `log/opencode.log`，桌面端日志在 `%APPDATA%\ai.opencode.desktop\logs`。
+第一条在 `session-toc` 的 `features` 里应该同时有 `server: true` 和 `gui: true`；第二条返回 `manifest` 路径和 `gui` 目录、`revision`。服务端日志在数据目录的 `log/opencode.log`，如果看到 `Unsupported ./gui-experimental target` 或 `No active plugin with a ./gui-experimental manifest`，基本就是 `exports` 指错或者服务端还在用缓存的旧清单。
 
-## 发布和兼容性
+## 兼容性
 
-`dist` 是提交进仓库的，别人 clone 下来不用构建就能用。改完源码记得 `npm run build` 再提交。`package.json` 的 `files` 带上 `dist`、`src`、`README.md`、`DEVELOPMENT.md` 和 `LICENSE`。以后如果要发 npm，注意 GUI bundle 必须是单个 CJS；Vite preset 已经帮我们内联了动态 import，并把宿主提供的模块留成 external。
-
-主要针对 OpenCode Desktop 2.5.1 和 `@opencode/plugin` 2.5.1 开发。GUI 插件 API 还在 experimental，升级时优先看 `@opencode/plugin/gui` 的类型有没有变。TUI 没有 GUI 这层，内置 `/timeline` 已经做了类似的事，所以这个插件只面向桌面端。
+当前 `main` 要求 **OpenCode Desktop 2.6.0+**。2.5.x 还能用的最后版本是 git 历史里的 `88f6265`（`@opencode/plugin/gui` + Vite + Solid + `.cjs`），两个分支的 `package.json`、`gui/` 结构完全不同，不能混用。新 GUI 插件格式仍是 experimental，contract 目前是 1.21；`Timeline` 服务、`ui.*` 节点和 manifest 字段以后改名了，跟着 `@opencode/plugin` 的 `gui-experimental/opencode.d.ts` 和 `plugin.schema.json` 改即可。终端版不用装这个，内置的 `/timeline` 已经够用。
