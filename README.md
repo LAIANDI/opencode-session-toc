@@ -52,7 +52,7 @@ npm run typecheck
 
 目录只列用户提问，不会把每条 assistant 消息和工具调用都铺开。完整提问列表通过 `Server.RequestAsync("GET", "/api/session/<id>/message?type=user&limit=200&cursor=...")` 分页拉取，读完 `/api/session/<id>` 里的 revert 标记后过滤掉被撤销的消息。宿主自己的 `Timeline.Turns(sessionId)` 只带桌面端当前已经加载的 turn，所以它只用来给可见提问补上回答预览和最新文本；新提问、撤销/重做分别靠 `Timeline.Changed` 和 `session.revert.*` 事件触发重新拉取。
 
-点击条目时直接调用 `Timeline.ScrollToMessage(sessionId, messageId, { highlight: true })`。滚动、旧历史的分页加载、粘性标题让位和脉冲高亮都由 OpenCode 的时间线服务处理，插件不再自己操作 DOM，也不需要借内置对话框或一步步调用消息导航命令。
+点击条目时直接调用 `Timeline.ScrollToMessage(sessionId, messageId, { highlight: true })`。滚动、旧历史的分页加载、粘性标题让位和脉冲高亮都由 OpenCode 的时间线服务处理，插件不再自己操作 DOM，也不需要借内置对话框或一步步调用消息导航命令。带图片附件的提问在 2.6.4 上直接传用户消息 id 会因为宿主的图片行锚点偏移而落错位置，插件改为传同一轮第一条 assistant 消息的 id（仍定位到该轮对话），没有回答时才退回用户消息本身。
 
 GUI 插件 API（contract 1.20）目前还是 experimental，`Timeline.Turns` / `ScrollToMessage` 是 2.6.0 宿主的服务。OpenCode 升级后如果 service 或 `ui.*` 节点有变化，需要跟着适配；终端版不用装这个，内置的 `/timeline` 已经够用。
 

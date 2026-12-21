@@ -69,6 +69,8 @@ if (!ok) Toast.Error("目录", "没有定位到这条消息")
 
 `ScrollToMessage` 在宿主里是一个状态机：目标不在当前已加载行里时按页拉旧历史（有时限、最多 20 页），处理粘性标题让位，滚动到行后再做约 1.5 秒的脉冲高亮。这正是旧实现绕了三圈才勉强做到的事——2.5.x 时桌面端用 MemoryRouter，改 hash 不更新路由；借内置 Jump to message 对话框会闪搜索框；最后用 `message.previous` / `message.next` 一步步走。2.6.0 宿主把 timeline 能力开成了服务，这三套都删掉了。
 
+**2.6.4 带图片附件的提问跳不准。** 提问带附件时，时间线会在用户气泡前多出一行 `ui-<id>`（`UserImages`）。宿主 `ScrollToMessage` 的 `find_row_for_message` / `prompt_list` 会优先把这行当作目标，从远处跳过来时因为它还没布局/测高，实际落点会偏：实测点 #32 落到上一轮 #31，点 #28 落到回答中段，点 #29/#33 干脆不动。插件现在的绕过办法：`load()` 时记下 user 消息的 `files` 是否非空，合并 `Timeline.Turns` 时顺手取该提问之后第一条 assistant turn 的 `messageId`；`jump()` 对有附件且已有回答的提问改传 `assistantId`，宿主按 assistant 行定位，仍会落到这一轮对话；没有回答的才退回用户消息 id。等宿主修好 `ui-` 行锚点后可以删掉这段兜底。
+
 ## 迁移时踩的坑
 
 **服务端缓存 `package.json`。** 改完 `exports` 后 `opencode reload`，日志里服务端仍然在解析旧的 `dist/gui-experimental.cjs`。原因是 Node 会缓存读过的 `package.json`，热重载清不掉。为了不重启正在干活的 server，我先把 `package.json`、`src/index.ts`、`gui/` 拷到一个新路径 `extensions/session-toc-v2`，把 `opencode.json` 指过去，服务端立刻报出 `features: {"server": true, "gui": true}`。确认新格式能被解析后，再把配置指回原目录并重启桌面端。你自己改 `exports` 或清单路径后如果服务端还报旧目标，重启一次桌面端最省事。

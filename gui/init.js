@@ -10,8 +10,8 @@ const MAX_REPLY = 56
 const PAGE_LIMIT = 200
 const MAX_PAGES = 500
 
-/** @typedef {{ id: string, text: string, timestamp: number }} PromptRow */
-/** @typedef {{ id: string, text: string, timestamp: number, reply: string, number: number }} EntryRow */
+/** @typedef {{ id: string, text: string, timestamp: number, hasFiles: boolean }} PromptRow */
+/** @typedef {{ id: string, text: string, timestamp: number, reply: string, number: number, hasFiles: boolean, assistantId: string }} EntryRow */
 
 /** @param {unknown} value */
 function collapse(value) {
@@ -85,6 +85,7 @@ module.exports = plugin.defineWindow((ctx) => {
             id: message.id,
             text: collapse(message.text) || "(无文字内容)",
             timestamp: message.time && message.time.created ? message.time.created : 0,
+            hasFiles: Array.isArray(message.files) && message.files.length > 0,
           })
         }
 
@@ -156,9 +157,10 @@ module.exports = plugin.defineWindow((ctx) => {
     reload()
   }
 
-  /** @param {string} sessionId @param {string} messageId */
-  function jump(sessionId, messageId) {
-    const ok = Timeline.ScrollToMessage(sessionId, messageId, { highlight: true })
+  /** @param {string} sessionId @param {EntryRow} row */
+  function jump(sessionId, row) {
+    const target = row.hasFiles && row.assistantId ? row.assistantId : row.id
+    const ok = Timeline.ScrollToMessage(sessionId, target, { highlight: true })
     if (!ok) Toast.Error("目录", "没有定位到这条消息")
   }
 
@@ -218,7 +220,15 @@ module.exports = plugin.defineWindow((ctx) => {
 
         for (const row of state.prompts) {
           index[row.id] = entries.length
-          entries.push({ id: row.id, text: row.text, timestamp: row.timestamp, reply: "", number: 0 })
+          entries.push({
+            id: row.id,
+            text: row.text,
+            timestamp: row.timestamp,
+            reply: "",
+            number: 0,
+            hasFiles: row.hasFiles,
+            assistantId: "",
+          })
         }
 
         for (let position = 0; position < turns.length; position++) {
@@ -226,12 +236,16 @@ module.exports = plugin.defineWindow((ctx) => {
           if (!turn || turn.role !== "user" || !turn.messageId) continue
 
           let reply = ""
+          let assistantId = ""
           for (let next = position + 1; next < turns.length; next++) {
             const item = turns[next]
             if (!item || item.role === "user") break
-            if (item.role === "assistant" && collapse(item.text)) {
-              reply = clip(collapse(item.text), MAX_REPLY)
-              break
+            if (item.role === "assistant") {
+              if (!assistantId && item.messageId) assistantId = item.messageId
+              if (!reply && collapse(item.text)) {
+                reply = clip(collapse(item.text), MAX_REPLY)
+              }
+              if (assistantId && reply) break
             }
           }
 
@@ -242,9 +256,18 @@ module.exports = plugin.defineWindow((ctx) => {
             entry.text = text
             if (timestamp) entry.timestamp = timestamp
             entry.reply = reply
+            entry.assistantId = assistantId
           } else {
             index[turn.messageId] = entries.length
-            entries.push({ id: turn.messageId, text, timestamp, reply, number: 0 })
+            entries.push({
+              id: turn.messageId,
+              text,
+              timestamp,
+              reply,
+              number: 0,
+              hasFiles: false,
+              assistantId,
+            })
           }
         }
 
@@ -328,7 +351,7 @@ module.exports = plugin.defineWindow((ctx) => {
                   hover: "surface-hover",
                   press: "surface-press",
                   focusable: true,
-                  onPress: view.Handler(() => jump(sessionId, row.id)),
+                  onPress: view.Handler(() => jump(sessionId, row)),
                 },
                 [
                   ui.text(`#${row.number}`, {
